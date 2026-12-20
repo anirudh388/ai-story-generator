@@ -1,99 +1,137 @@
 import os
-from dotenv import load_dotenv
-from google import genai
-from google.genai import types
-from gtts import gTTS
+import base64
 from io import BytesIO
+
+from groq import Groq
+from dotenv import load_dotenv
+from PIL import Image
+
 
 load_dotenv()
 
+api_key = os.getenv("GROQ_API_KEY")
 
-def create_advanced_prompt(style):
-    prompt = f"""
-    You are a friendly and engaging storyteller.
+client = Groq(api_key=api_key)
 
-    Your task is to create one single story connecting
-    all the uploaded images in the given order.
 
-    Story Genre: {style}
-
-    Instructions:
-    1. Write in simple and modern English.
-    2. Connect all images into one narrative.
-    3. Include important details from every image.
-    4. Use Indian names, characters and places only.
-    5. Make the story engaging and creative.
-    6. Write between 4 and 5 paragraphs.
-
-    Output:
-    Start with a clear story title.
+def image_to_base64(image):
+    """
+    Convert uploaded image into base64 format
     """
 
-    if style == "Morale":
-        prompt += "\nAdd [MORAL]: followed by a one-sentence moral."
+    if isinstance(image, Image.Image):
+        pil_image = image
+    else:
+        pil_image = Image.open(image)
 
-    elif style == "Mystery":
-        prompt += "\nAdd [SOLUTION]: reveal the culprit and key clue."
+    pil_image = pil_image.convert("RGB")
 
-    elif style == "Thriller":
-        prompt += "\nAdd [TWIST]: reveal a shocking final twist."
+    buffer = BytesIO()
 
-    return prompt
+    pil_image.save(buffer, format="JPEG")
+
+    image_data = base64.b64encode(
+        buffer.getvalue()
+    ).decode("utf-8")
+
+    return image_data
 
 
-def generate_story_from_images(images, style):
-    api_key = os.getenv("GOOGLE_API_KEY")
+def generate_story(images, genre):
+
     if not api_key:
-        return "Error generating story: GOOGLE_API_KEY is not set. Add it to .env or your environment."
-
-    if not images:
-        return "Error generating story: Please provide at least one image."
-
-    try:
-        image_parts = []
-
-        for image in images:
-            image_parts.append(
-                types.Part.from_bytes(
-                    mime_type="image/jpeg",
-                    data=image.getvalue()
-                )
-            )
-
-        client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=[
-                create_advanced_prompt(style),
-                *image_parts
-            ]
+        raise ValueError(
+            "GROQ_API_KEY not found. Please configure your API key."
         )
 
-        if not response.text:
-            return "Error generating story: The model returned an empty response."
-        return response.text
+    image_descriptions = []
 
-    except Exception as e:
-        return f"Error generating story: {str(e)}"
+    # Analyze uploaded images one by one
+    for index, image in enumerate(images):
 
+        base64_image = image_to_base64(image)
 
-def narrate_story(story_text):
-    try:
-        audio_fp = BytesIO()
+        response = client.chat.completions.create(
 
-        tts = gTTS(
-            text=story_text,
-            lang="en",
-            slow=False
+            model="qwen/qwen3.8-27b",
+
+            messages=[
+                {
+                    "role": "user",
+
+                    "content": [
+                        {
+                            "type": "text",
+
+                            "text": (
+                                f"Analyze image {index + 1}. "
+                                "Describe the objects, people, "
+                                "environment, actions and mood "
+                                "visible in the image. "
+                                "Keep the description concise."
+                            )
+                        },
+
+                        {
+                            "type": "image_url",
+
+                            "image_url": {
+                                "url": (
+                                    "data:image/jpeg;base64,"
+                                    + base64_image
+                                )
+                            }
+                        }
+                    ]
+                }
+            ],
+
+            max_completion_tokens=500
         )
 
-        tts.write_to_fp(audio_fp)
+        description = response.choices[0].message.content
 
-        audio_fp.seek(0)
+        image_descriptions.append(description)
 
-        return audio_fp
+    # Generate a connected story from image descriptions
+    prompt = f"""
+    You are a creative storyteller.
 
-    except Exception as e:
-        print(f"Audio generation failed: {e}")
+    Generate an interesting story based on the
+    following image descriptions.
 
-        return None
+    Genre: {genre}
+
+    Image descriptions:
+    {image_descriptions}
+
+    Instructions:
+
+    1. Write a connected story of 4 to 5 paragraphs.
+    2. Use simple and engaging English.
+    3. Include Indian names and locations naturally.
+    4. Make sure the story follows the selected genre.
+    5. Connect all the images meaningfully.
+    6. Avoid describing images separately.
+    7. Make the story creative and entertaining.
+    """
+
+    story_response = client.chat.completions.create(
+
+        model="qwen/qwen3.8-27b",
+
+        messages=[
+            {
+                "role": "user",
+                "content": prompt
+            }
+        ],
+
+        temperature=0.8,
+
+        max_completion_tokens=1500
+    )
+
+    story = story_response.choices[0].message.content
+
+    return story
