@@ -1,5 +1,5 @@
 streamlit
+groq
 Pillow
-python-dotenv
-google-genai
 gTTS
+python-dotenv
